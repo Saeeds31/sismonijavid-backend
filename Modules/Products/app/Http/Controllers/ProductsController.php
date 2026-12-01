@@ -337,9 +337,15 @@ class ProductsController extends Controller
     {
         $query = Product::with(['categories'])
             ->whereIn('sales_channel', ['online_only', 'both']);
-        if ($search = $request->get('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%");
+        if ($search = trim((string) $request->get('search'))) {
+            // نرمال‌سازی: فاصله‌های اضافی، ی/ک عربی، نیم‌فاصله
+            $search = str_replace(['ي', 'ك', "\u{200C}"], ['ی', 'ک', ' '], $search);
+            $words = array_filter(preg_split('/\s+/u', $search));
+
+            $query->where(function ($q) use ($words) {
+                foreach ($words as $word) {
+                    $q->where('title', 'like', "%{$word}%");
+                }
             });
         }
         $products = $query->take(15)->get();
@@ -413,10 +419,15 @@ class ProductsController extends Controller
             ->where('status', '!=', 'draft')
             ->where('price', '>', 0);
 
-        if ($search = $request->get('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('title', 'like', "%{$search}%")
-                    ->orWhere('description', 'like', "%{$search}%");
+        if ($search = trim((string) $request->get('search'))) {
+            // نرمال‌سازی: فاصله‌های اضافی، ی/ک عربی، نیم‌فاصله
+            $search = str_replace(['ي', 'ك', "\u{200C}"], ['ی', 'ک', ' '], $search);
+            $words = array_filter(preg_split('/\s+/u', $search));
+
+            $query->where(function ($q) use ($words) {
+                foreach ($words as $word) {
+                    $q->where('title', 'like', "%{$word}%");
+                }
             });
         }
 
