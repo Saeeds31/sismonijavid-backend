@@ -67,4 +67,8 @@ class Channel extends Model
 
         return (int) round($basePrice * (1 + $this->commission_percent / 100));
     }
+    public function ordersEnabled(): bool
+    {
+        return (bool) ($this->settings['orders_enabled'] ?? false);
+    }
 }

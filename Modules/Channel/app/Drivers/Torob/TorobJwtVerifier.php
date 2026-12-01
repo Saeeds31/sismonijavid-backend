@@ -27,6 +27,7 @@ class TorobJwtVerifier
 
         // ترفند ترب: seed = 32 بایت آخر public key
         $seed = base64_encode(substr(base64_decode(self::TOROB_PUBLIC_KEY), -32));
+        JWT::$leeway = 30;   // تحمل ۳۰ ثانیه اختلاف ساعت سرور
 
         try {
             $decoded = JWT::decode($jwt, new Key($seed, 'EdDSA'));
@@ -45,7 +46,9 @@ class TorobJwtVerifier
             );
         }
 
-        if (($decoded->aud ?? null) !== $expectedAudience) {
+        $audiences = (array) ($decoded->aud ?? []);
+
+        if (!in_array($expectedAudience, $audiences, true)) {
             throw new InvalidTorobTokenException(
                 "Torob token audience mismatch. Expected: {$expectedAudience}"
             );

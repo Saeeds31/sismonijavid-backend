@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Modules\Addresses\Models\Address;
 use Modules\Cart\Models\Cart;
+use Modules\Channel\Services\GatewayCommissionService;
 use Modules\Coupons\Models\Coupon;
 use Modules\Coupons\Services\CouponService;
 use Modules\Gateway\Models\GatewayTransaction;
@@ -674,6 +675,7 @@ class OrdersController extends Controller
 
     public function checkout(
         Request $request,
+        GatewayCommissionService $commissionService,
     ) {
         $user = $request->user();
 
@@ -687,6 +689,7 @@ class OrdersController extends Controller
             'user_note'       => 'nullable|string',
             'reservation_type'  => 'nullable|in:none,three_days,seven_days',
             'parent_order_id'   => 'nullable|exists:orders,id',
+            'torob_clid'        => 'nullable|string|max:100|regex:/^[A-Za-z0-9_-]+$/',
         ]);
         $user_note = $request->user_note;
         // 2. بارگذاری آدرس انتخابی کاربر
@@ -763,7 +766,32 @@ class OrdersController extends Controller
         }
         // 7. جمع نهایی
         $total = $subtotal - $discountAmount + $shippingCost;
+        // ★ 7.5) محاسبه کمیسیون    
+        $gatewayCommissionPercent    = 0;
+        $gatewayCommissionAmount    = 0;
+        $gatewayChannelId           = null;
+        $gateway = $request->gateway ?? null;
 
+        if ($request->payment_method === 'online' && $gateway) {
+            $resolved = $commissionService->resolve($gateway);
+
+            if ($resolved['reason']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $resolved['reason'],
+                ], 422);
+            }
+
+            if ($resolved['channel']) {
+                $calc = $commissionService->calculate($resolved['channel'], (int) $total);
+                $gatewayCommissionPercent   = $calc['percent'];
+                $gatewayCommissionAmount    = $calc['amount'];
+                $gatewayChannelId           = $resolved['channel']->id;
+
+                // مبلغ نهایی که باید از درگاه گرفته بشه
+                $total += $gatewayCommissionAmount;
+            }
+        }
         // 8. بررسی موجودی کیف پول
         $walletBalance = $user->wallet?->balance ?? 0;
         $fromWallet = 0;
@@ -804,7 +832,11 @@ class OrdersController extends Controller
             $address,
             $user_note,
             $reservationType,
-            $reservedUntil
+            $reservedUntil,
+            $gatewayCommissionAmount,
+            $gatewayChannelId,
+            $gateway,
+            $gatewayCommissionPercent
         ) {
             // ================================================================
             // مرحله 1: قفل کردن و بررسی موجودی همه تنوع‌ها
@@ -883,6 +915,11 @@ class OrdersController extends Controller
                 'reservation_type' => $reservationType,
                 'reserved_until' => $reservedUntil,
                 'parent_order_id' => $parentOrderId,
+                'torob_clid'      => $request->torob_clid,
+                // ★ فیلدهای جدید کمیسیون
+                'gateway_channel_id'          => $gatewayChannelId,
+                'gateway_commission_percent'  => $gatewayCommissionPercent,
+                'gateway_commission_amount'   => $gatewayCommissionAmount,
             ]);
 
             // ================================================================
@@ -1003,7 +1040,7 @@ class OrdersController extends Controller
             ], 201);
         }); // پایان تراکنش
     }
-    public function checkoutSummary(Request $request)
+    public function checkoutSummary(Request $request, GatewayCommissionService $commissionService)
     {
         $user = $request->user();
 
@@ -1143,7 +1180,32 @@ class OrdersController extends Controller
         // 6) مبلغ پرداختی
         // --------------------------------------------------------
         $payable = max(0, $subtotal - $productDiscount - $couponDiscount + $shippingCost);
+        $gatewayCommissionPercent   = 0;
+        $gatewayCommissionAmount    = 0;
+        $gatewayChannelId           = null;
+        $gatewayChannelName         = null;
 
+        if ($request->filled('gateway')) {
+            $resolved = $commissionService->resolve($request->gateway);
+
+            if ($resolved['reason']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $resolved['reason'],
+                ], 422);
+            }
+
+            if ($resolved['channel']) {
+                $calc = $commissionService->calculate($resolved['channel'], (int) $payable);
+
+                $gatewayCommissionPercent   = $calc['percent'];
+                $gatewayCommissionAmount    = $calc['amount'];
+                $gatewayChannelId           = $resolved['channel']->id;
+                $gatewayChannelName         = $resolved['channel']->name;
+            }
+        }
+
+        $payableWithCommission = $payable + $gatewayCommissionAmount;
         return response()->json([
             'success' => true,
             'reservationOrder' => $reservationOrder,
@@ -1153,8 +1215,14 @@ class OrdersController extends Controller
                 'shipping_cost'     => (int)$shippingCost,
                 'coupon_discount'   => (int)$couponDiscount,
                 'payable_amount'    => (int)$payable,
+                'gateway_commission'          => (int) $gatewayCommissionAmount,
+                'gateway_commission_percent'  => $gatewayCommissionPercent,
+                'payable_with_commission'     => (int) $payableWithCommission,
             ],
-
+            'gateway_channel' => $gatewayChannelId ? [
+                'id'   => $gatewayChannelId,
+                'name' => $gatewayChannelName,
+            ] : null,
             'address' => $address,
             'wallet' => $user->wallet,
             'shipping_method' => [
@@ -2304,5 +2372,39 @@ class OrdersController extends Controller
             'zibal'    => in_array($data['result'] ?? null, [100, 201]),
             default    => false,
         };
+    }
+    public function setShippingTracking(Request $request, Order $order)
+    {
+
+        $request->validate([
+            'shipping_tracking_code' => 'required|string|max:255',
+        ]);
+
+        $order->shipping_tracking_code = $request->shipping_tracking_code;
+        $order->save();
+
+        // ارسال پیامک به مشتری
+        try {
+            if ($order->user && $order->user->mobile) {
+                $this->smsService->sendToKavenegar(
+                    'trackingcode',
+                    $order->user->mobile,
+                    $order->shipping_tracking_code,
+                    [
+                        'token20' => $order->user->getDisplayName(
+                            $order->address?->receiver_name
+                        ),
+                    ]
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::error('SMS tracking failed: ' . $e->getMessage());
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'کد رهگیری با موفقیت ثبت شد.',
+            'data' => $order,
+        ]);
     }
 }

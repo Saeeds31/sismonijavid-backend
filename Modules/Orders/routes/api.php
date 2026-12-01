@@ -26,7 +26,9 @@ Route::middleware(['auth:sanctum'])->prefix('v1/admin')->group(function () {
     Route::post('/orders/{order}/items', [OrdersController::class, 'addOrderItem']);
     Route::put('/orders/{order}/items/{itemId}', [OrdersController::class, 'updateOrderItem']);
     Route::delete('/orders/{order}/items/{itemId}', [OrdersController::class, 'removeOrderItem']);
+    Route::post('/orders/{order}/shipping-tracking', [OrdersController::class, 'setShippingTracking']);
 });
+
 Route::middleware(['auth:sanctum'])->prefix('v1/front')->group(function () {
     Route::post('/order', [OrdersController::class, "checkout"])->name("checkout");
     Route::post('/checkout-summary', [OrdersController::class, "checkoutSummary"])->name("checkoutSummary");

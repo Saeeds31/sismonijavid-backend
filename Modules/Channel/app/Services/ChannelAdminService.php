@@ -1,6 +1,5 @@
 <?php
 
-namespace Modules\Channel\Services;
 
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;

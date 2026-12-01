@@ -3,7 +3,9 @@
 use Illuminate\Support\Facades\Route;
 use Modules\Channel\Http\Controllers\Admin\ChannelController;
 use Modules\Channel\Http\Controllers\Admin\ChannelProductController;
+use Modules\Channel\Http\Controllers\Torob\TorobOrderController;
 use Modules\Channel\Http\Controllers\Torob\TorobProductController;
+use Modules\Channel\Http\Middleware\EnsureTorobOrdersEnabled;
 use Modules\Channel\Http\Middleware\VerifyTorobToken;
 
 
@@ -12,6 +14,9 @@ Route::prefix('channel/torob')
     ->group(function () {
         Route::post('v3/products', TorobProductController::class);
     });
+
+Route::get('/channel/torob/v1/orders', TorobOrderController::class)
+    ->middleware([VerifyTorobToken::class, EnsureTorobOrdersEnabled::class]);
 Route::prefix('v1/admin/channels')
     ->middleware(['api', 'auth:sanctum']) // ⚠️ middleware ادمین خودت رو بذار
     ->group(function () {

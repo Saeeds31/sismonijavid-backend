@@ -118,10 +118,16 @@ class PaymentCompletionService
                 "Order #{$order->id} SMS failed: " . $e->getMessage()
             );
         }
-        // $this->smsService->sendToAdmins(
-        //     'customer-order-admin',
-        //     $order->id
-        // );
+        try {
+            $this->smsService->sendToAdmins(
+                'customer-order-admin',
+                $order->id
+            );
+        } catch (\Throwable $e) {
+            Log::channel('payment')->error(
+                "Order #{$order->id} SMS failed to admin: " . $e->getMessage()
+            );
+        }
     }
 
     private function completeWallet(

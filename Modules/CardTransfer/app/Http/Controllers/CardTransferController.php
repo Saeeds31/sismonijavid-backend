@@ -98,6 +98,7 @@ class CardTransferController extends Controller
             'address_id' => 'required|exists:addresses,id',
             'shipping_id' => 'required|exists:shippings,id',
             'coupon_code' => 'nullable|string',
+            'torob_clid' => 'nullable|string|max:100|regex:/^[A-Za-z0-9_-]+$/',
         ]);
 
         // دریافت آدرس
@@ -203,10 +204,11 @@ class CardTransferController extends Controller
                 'discount_amount' => $discountAmount,
                 'shipping_cost' => $shippingCost,
                 'total' => $total,
-                'source'=>'website',
+                'source' => 'website',
                 'payment_method' => 'card_transfer',
                 'payment_status' => 'pending',
                 'status' => 'card_transfer_pending',
+                'torob_clid' => $request->torob_clid,
             ]);
 
             // ثبت آیتم‌ها و کم کردن موجودی

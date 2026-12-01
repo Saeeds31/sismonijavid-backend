@@ -39,7 +39,12 @@ class Order extends Model
         'reserved_until',
         'parent_order_id',
         'source',
-        'external_order_id'
+        'external_order_id',
+        'torob_clid',
+        'shipping_tracking_code',
+        'gateway_channel_id',
+        'gateway_commission_percent',
+        'gateway_commission_amount',
     ];
 
     // #status: pending, reserved, paid, shipped, completed, canceled, returned

@@ -10,7 +10,7 @@ class ChannelDatabaseSeeder extends Seeder
     /**
      * Run the database seeds.
      */
-  public function run(): void
+    public function run(): void
     {
         $channels = [
             [
@@ -20,7 +20,7 @@ class ChannelDatabaseSeeder extends Seeder
                 'is_connected' => false,
             ],
             [
-                'slug' => 'torob_pay',
+                'slug' => 'torobpay',
                 'name' => 'ترب‌پی',
                 'type' => Channel::TYPE_GATEWAY,
                 'is_connected' => false,
@@ -56,6 +56,13 @@ class ChannelDatabaseSeeder extends Seeder
                 ['slug' => $channel['slug']],
                 $channel
             );
+        }
+        $torob = Channel::where('slug', 'torob')->first();
+
+        if ($torob && !array_key_exists('orders_enabled', $torob->settings ?? [])) {
+            $torob->update([
+                'settings' => array_merge($torob->settings ?? [], ['orders_enabled' => true]),
+            ]);
         }
     }
 }
