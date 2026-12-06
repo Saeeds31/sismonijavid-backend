@@ -13,4 +13,6 @@ Route::middleware(['auth:sanctum'])->prefix('v1/admin')->group(function () {
         Route::put('values/{value}', [AttributeValuesController::class, 'update']);
         Route::delete('values/{value}', [AttributeValuesController::class, 'destroy']);
     });
+    Route::patch('/attributes/{attribute}/values/{value}/toggle-filter', [AttributeValuesController::class, 'toggleFilter'])
+        ->name('attributes.values.toggle-filter');
 });

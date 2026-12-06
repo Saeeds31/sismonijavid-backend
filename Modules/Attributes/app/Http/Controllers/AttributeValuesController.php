@@ -3,6 +3,7 @@
 namespace Modules\Attributes\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Support\CacheService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Modules\Attributes\Http\Requests\AttributeStoreRequest;
@@ -160,6 +161,31 @@ class AttributeValuesController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'مقدار ویژگی با موفقیت حذف شد',
+        ]);
+    }
+
+    /**
+     * تغییر سریع وضعیت نمایش در فیلتر
+     */
+    public function toggleFilter(Attribute $attribute, AttributeValue $value)
+    {
+        if ($value->attribute_id !== $attribute->id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'مقدار برای این ویژگی پیدا نشد',
+            ], 404);
+        }
+
+        $value->update([
+            'show_in_filter' => !$value->show_in_filter,
+        ]);
+        CacheService::forget('products_filter_attributes');
+        return response()->json([
+            'success' => true,
+            'message' => $value->show_in_filter
+                ? 'مقدار در فیلترها نمایش داده می‌شود'
+                : 'مقدار از فیلترها حذف شد',
+            'data'    => $value,
         ]);
     }
 }

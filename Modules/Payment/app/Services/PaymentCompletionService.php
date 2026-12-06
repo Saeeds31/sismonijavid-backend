@@ -107,12 +107,24 @@ class PaymentCompletionService
             );
         }
         try {
-            $this->smsService->sendToKavenegar(
-                'createorderuser',
-                $user->mobile,
-                $order->id,
-                ['token20' => $user->getDisplayName($order->address->receiver_name)]
-            );
+            if ($order->status === 'reserved') {
+                $reserveDayLabel = $order->reservation_type == "three_days" ? "سه روز" : "هفت روز";
+                $this->smsService->sendToKavenegar(
+                    'reservedordercustomer',
+                    $user->mobile,
+                    $order->id,
+
+                    ['token20' => $reserveDayLabel]
+                );
+            } else {
+
+                $this->smsService->sendToKavenegar(
+                    'createorderuser',
+                    $user->mobile,
+                    $order->id,
+                    ['token20' => $user->getDisplayName($order->address->receiver_name)]
+                );
+            }
         } catch (\Throwable $e) {
             Log::channel('payment')->error(
                 "Order #{$order->id} SMS failed: " . $e->getMessage()

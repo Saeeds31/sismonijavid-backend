@@ -15,6 +15,7 @@ class UpdateAttributeValueRequest extends FormRequest
             'attribute_id' => ['sometimes', 'exists:attributes,id'],
             'value'        => ['sometimes', 'string', 'max:255'],
             'extra_value'        => 'sometimes|max:1024',
+            'show_in_filter'        => 'nullable|boolean',
 
         ];
     }

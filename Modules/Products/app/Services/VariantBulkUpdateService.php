@@ -4,6 +4,7 @@ namespace Modules\Products\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Modules\Products\Models\Product;
 use Modules\Products\Models\ProductVariant;
 
 class VariantBulkUpdateService
@@ -22,25 +23,17 @@ class VariantBulkUpdateService
     public function bulkUpdate(array $rows, int $adminId): array
     {
         if (empty($rows)) {
-            return ['updated' => 0, 'skipped' => 0, 'synced_products' => 0];
+            return ['updated' => 0, 'skipped' => 0, 'synced_products' => 0, 'price_synced_products' => 0];
         }
 
         $variantIds = array_column($rows, 'variant_id');
 
-        // بررسی وجود همه‌ی واریانت‌ها قبل از هر کاری
-        $existingIds = ProductVariant::whereIn('id', $variantIds)
-            ->pluck('id')
-            ->all();
-
+        $existingIds = ProductVariant::whereIn('id', $variantIds)->pluck('id')->all();
         $missingIds = array_values(array_diff($variantIds, $existingIds));
         if (!empty($missingIds)) {
-            // این حالت نباید اتفاق بیفته چون توی Importer چک کردیم، ولی برای امنیت
-            throw new \RuntimeException(
-                'واریانت‌های زیر یافت نشدند: ' . implode(', ', $missingIds)
-            );
+            throw new \RuntimeException('واریانت‌های زیر یافت نشدند: ' . implode(', ', $missingIds));
         }
 
-        // گرفتن product_id برای هر واریانت (برای sync)
         $variantToProduct = ProductVariant::whereIn('id', $variantIds)
             ->pluck('product_id', 'id')
             ->all();
@@ -48,9 +41,16 @@ class VariantBulkUpdateService
         $updatedCount = 0;
         $skippedCount = 0;
         $affectedProductIds = [];
+        $priceAffectedProductIds = []; // محصولاتی که قیمتشون باید هماهنگ بشه
 
         DB::transaction(function () use (
-            $rows, $variantToProduct, &$updatedCount, &$skippedCount, &$affectedProductIds,$adminId
+            $rows,
+            $variantToProduct,
+            &$updatedCount,
+            &$skippedCount,
+            &$affectedProductIds,
+            &$priceAffectedProductIds,
+            $adminId
         ) {
             foreach ($rows as $row) {
                 $variant = ProductVariant::lockForUpdate()->find($row['variant_id']);
@@ -60,6 +60,7 @@ class VariantBulkUpdateService
                 }
 
                 $changed = false;
+                $priceChanged = false;
                 $before = [
                     'stock' => $variant->stock,
                     'price' => $variant->price,
@@ -73,10 +74,12 @@ class VariantBulkUpdateService
                 if ((int) $variant->price !== $row['price']) {
                     $variant->price = $row['price'];
                     $changed = true;
+                    $priceChanged = true;
                 }
                 if ((int) ($variant->in_store_price ?? 0) !== (int) ($row['in_store_price'] ?? 0)) {
                     $variant->in_store_price = $row['in_store_price'];
                     $changed = true;
+                    $priceChanged = true;
                 }
 
                 if (!$changed) {
@@ -88,7 +91,10 @@ class VariantBulkUpdateService
                 $updatedCount++;
                 $affectedProductIds[$variant->product_id] = true;
 
-                // لاگ جدا
+                if ($priceChanged) {
+                    $priceAffectedProductIds[$variant->product_id] = true;
+                }
+
                 Log::channel('excel_import')->info('variant updated', [
                     'admin_id' => $adminId,
                     'variant_id' => $variant->id,
@@ -103,12 +109,11 @@ class VariantBulkUpdateService
             }
         });
 
-        // بعد از commit، sync محصولات رو انجام میدیم
-        // (بیرون از transaction چون sync خودش transaction داره)
+        // 1) sync موجودی و وضعیت
         $syncedCount = 0;
         foreach (array_keys($affectedProductIds) as $productId) {
             try {
-                $product = \Modules\Products\Models\Product::find($productId);
+                $product = Product::find($productId);
                 if ($product) {
                     $this->stockService->sync($product);
                     $syncedCount++;
@@ -121,10 +126,48 @@ class VariantBulkUpdateService
             }
         }
 
+        // 2) هماهنگ‌سازی قیمت محصولات تک‌واریانتی که واریانتشان هیچ value ندارد
+        $priceSyncedCount = 0;
+        foreach (array_keys($priceAffectedProductIds) as $productId) {
+            try {
+                $product = Product::query()
+                    ->withCount('variants')
+                    ->with(['variants' => function ($q) {
+                        $q->withCount('values');
+                    }])
+                    ->find($productId);
+
+                // فقط اگه محصول دقیقاً یک واریانت داره
+                if (!$product || $product->variants_count !== 1) {
+                    continue;
+                }
+
+                $onlyVariant = $product->variants->first();
+
+                // شرط کلیدی: واریانت نباید هیچ value داشته باشه
+                if (!$onlyVariant || $onlyVariant->values_count > 0) {
+                    continue;
+                }
+
+                $product->update([
+                    'price'          => $onlyVariant->price,
+                    'in_store_price' => $onlyVariant->in_store_price,
+                ]);
+                $priceSyncedCount++;
+
+            } catch (\Throwable $e) {
+                Log::channel('excel_import')->error('price sync failed', [
+                    'product_id' => $productId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
         return [
             'updated' => $updatedCount,
             'skipped' => $skippedCount,
             'synced_products' => $syncedCount,
+            'price_synced_products' => $priceSyncedCount,
         ];
     }
 }

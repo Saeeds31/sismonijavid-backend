@@ -15,6 +15,7 @@ class StoreAttributeValueRequest extends FormRequest
             'attribute_id' => ['required', 'exists:attributes,id'],
             'value'        => ['required', 'string', 'max:255'],
             'extra_value'        => 'nullable|max:1024',
+            'show_in_filter'        => 'nullable|boolean',
 
         ];
     }

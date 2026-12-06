@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Modules\Articles\Models\Article;
+use Modules\Attributes\Models\Attribute;
 use Modules\Banners\Models\Banner;
 use Modules\Categories\Models\Category;
 use Modules\Menus\Models\Menu;
@@ -72,12 +73,23 @@ class FrontController extends Controller
             CacheService::TTL_ONE_WEEK,
             fn() => $this->priceRange()
         );
+        $attributes = CacheService::remember(
+            'products_filter_attributes',
+            CacheService::TTL_ONE_WEEK,
+            fn() => Attribute::with([
+                'values' => fn($q) => $q->where('show_in_filter', true)->orderBy('value')
+            ])
+                ->whereHas('values', fn($q) => $q->where('show_in_filter', true))
+                ->get()
+        );
         return response()->json([
             'success' => true,
             'message' => 'فیلتر های محصولات',
             'data'    => [
                 'categories' => $categories,
                 'price'      => $priceRange,
+                'attributes' => $attributes,
+
             ]
         ], 200);
     }
