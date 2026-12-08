@@ -138,22 +138,47 @@ class ProductVariantController extends Controller
     public function updateAll(Request $request, Product $product, NotificationService $notifications)
     {
         $data = $request->validate([
-            'variants' => 'required|array',
+            'variants' => 'nullable|array',
             'variants.*.id' => 'nullable|exists:product_variants,id',
             'variants.*.sku' => 'nullable|string|max:255',
-            'variants.*.price' => 'required|numeric',
-            'variants.*.in_store_price' => 'nullable|numeric',
+            'variants.*.price' => 'exclude_if:variants,[]|required|numeric',
             'variants.*.stock' => 'nullable|integer',
             'variants.*.discount_value' => ['nullable', 'integer', 'min:0'],
             'variants.*.discount_type' => ['nullable', 'in:percent,fixed'],
             'variants.*.discount_start_at' => ['nullable', 'date'],
             'variants.*.discount_end_at' => ['nullable', 'date'],
-            'variants.*.values' => 'required|array',
+            'variants.*.values' => 'exclude_if:variants,[]|required|array',
             'variants.*.values.*' => 'exists:attribute_values,id',
         ]);
 
         return DB::transaction(function () use ($data, $product, $notifications) {
+            // ============================================================
+            // ۰. اگه variants خالی ارسال شد: حذف همه تنوع‌ها + ساخت تنوع فیک
+            // ============================================================
+            if (empty($data['variants'])) {
+                // حذف همه واریانت‌ها (با چک سفارش)
+                foreach ($product->variants()->get() as $variant) {
+                    $this->safeDeleteVariant($variant);
+                }
 
+                // ساخت تنوع فیک جدید
+                $fakeVariant = $product->variants()->create([
+                    'price'    => $product->price,
+                    'stock'    => $product->stock ?? 0,
+                    'sku'      => $product->sku,
+                ]);
+
+                $this->productStockService->sync($product);
+
+                $notifications->create(
+                    "ویرایش تنوع‌های محصول",
+                    "تنوع‌های محصول {$product->title} ویرایش شد",
+                    "notification_product",
+                    ['product' => $product->id]
+                );
+
+                return response()->json([$fakeVariant->load('values')]);
+            }
             // ============================================================
             // ۱. حذف واریانت پیش‌فرض فیک 
             // ============================================================
