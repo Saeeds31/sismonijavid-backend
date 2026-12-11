@@ -68,29 +68,21 @@ class DiscountCampaignService
         return $result;
     }
     /**
-     * اعمال کمپین روی محصولات با تخفیف اختصاصی هر محصول.
-     *
-     * items: [
-     *   ['product_id'=>1, 'discount_type'=>'percent', 'discount_value'=>12,
-     *    'source'=>'manual', 'source_category_id'=>null],
-     *   ...
-     * ]
-     *
-     * @return array{applied:int, skipped:int, errors:array}
+     * ثبت محصولات در کمپین.
+     * اگه کمپین active باشه، تخفیف روی محصول اعمال می‌شه.
+     * در غیر این صورت، فقط در pivot ثبت می‌شه (بدون دست زدن به محصول).
      */
     public function apply(DiscountCampaign $campaign, array $items): array
     {
-        $applied = 0;
+        $applied = 0;      // تعداد ثبت‌شده (pivot)
         $skipped = 0;
         $errors  = [];
-        $conflicts = [];  // ← جدید: [{product_id, product_title, campaign_id, campaign_title}]
+        $conflicts = [];
 
-        // چک همپوشانی قبل از هر کاری
         $productIds = array_column($items, 'product_id');
         $conflictMap = $this->findConflicts($productIds, $campaign->id);
         $products = Product::whereIn('id', $productIds)->get()->keyBy('id');
 
-        // فیلتر آیتم‌های متضاد
         $cleanItems = [];
         foreach ($items as $item) {
             $pid = $item['product_id'] ?? null;
@@ -109,7 +101,18 @@ class DiscountCampaignService
             $cleanItems[] = $item;
         }
 
-        DB::transaction(function () use ($campaign, $cleanItems, $products, &$applied, &$skipped, &$errors) {
+        // فقط اگه کمپین active باشه، تخفیف روی محصول اعمال می‌شه
+        $shouldApplyDiscount = $campaign->status === 'active';
+
+        DB::transaction(function () use (
+            $campaign,
+            $cleanItems,
+            $products,
+            &$applied,
+            &$skipped,
+            &$errors,
+            $shouldApplyDiscount
+        ) {
             foreach ($cleanItems as $item) {
                 $productId = $item['product_id'] ?? null;
                 $product   = $products->get($productId);
@@ -119,7 +122,6 @@ class DiscountCampaignService
                     $skipped++;
                     continue;
                 }
-
                 if (CampaignProduct::where('campaign_id', $campaign->id)
                     ->where('product_id', $productId)->exists()
                 ) {
@@ -138,6 +140,7 @@ class DiscountCampaignService
                     continue;
                 }
 
+                // همیشه در pivot ثبت می‌شه (با مقادیر previous که برای revert لازمه)
                 CampaignProduct::create([
                     'campaign_id'                => $campaign->id,
                     'product_id'                 => $product->id,
@@ -149,24 +152,21 @@ class DiscountCampaignService
                     'previous_discount_type'     => $product->discount_type,
                     'previous_discount_start_at' => $product->discount_start_at,
                     'previous_discount_end_at'   => $product->discount_end_at,
-                    'applied_at'                 => now(),
+                    'applied_at'                 => $shouldApplyDiscount ? now() : null,
                 ]);
 
-                $product->update([
-                    'discount_value'    => $value,
-                    'discount_type'     => $type,
-                    'discount_start_at' => $campaign->start_at,
-                    'discount_end_at'   => $campaign->end_at,
-                ]);
-
-                if ($campaign->apply_to_variants) {
-                    foreach ($product->variants as $variant) {
-                        $this->applyVariant($campaign, $variant, $type, $value);
-                        Cache::forget("variant_final_price_{$variant->id}");
-                    }
+                // ✅ اعمال روی محصول فقط اگه کمپین active باشه
+                if ($shouldApplyDiscount) {
+                    $product->update([
+                        'discount_value'    => $value,
+                        'discount_type'     => $type,
+                        'discount_start_at' => $campaign->start_at,
+                        'discount_end_at'   => $campaign->end_at,
+                    ]);
+                    $this->applyToVariants($campaign, $product, $type, $value);
+                    $this->forgetProductCache($product->id);
                 }
 
-                $this->forgetProductCache($product->id);
                 $applied++;
             }
         });
@@ -174,60 +174,151 @@ class DiscountCampaignService
         return compact('applied', 'skipped', 'errors', 'conflicts');
     }
     /**
+     * همگام‌سازی تخفیف محصولات با وضعیت کمپین.
+     *
+     * - active: تخفیف اعمال می‌شه
+     * - غیر از active (draft/paused/canceled/finished): تخفیف برداشته و previous بازگردانی می‌شه
+     */
+    public function syncToProducts(DiscountCampaign $campaign): int
+    {
+        $shouldApply = $campaign->status === 'active';
+        $count = 0;
+
+        DB::transaction(function () use ($campaign, $shouldApply, &$count) {
+            $rows = CampaignProduct::where('campaign_id', $campaign->id)
+                ->with('product')
+                ->get();
+
+            foreach ($rows as $cp) {
+                $product = $cp->product;
+                if (!$product) continue;
+
+                if ($shouldApply) {
+                    // اگه قبلاً اعمال شده، دوباره اعمال نکن
+                    if ($cp->applied_at) continue;
+
+                    $product->update([
+                        'discount_value'    => $cp->discount_value,
+                        'discount_type'     => $cp->discount_type,
+                        'discount_start_at' => $campaign->start_at,
+                        'discount_end_at'   => $campaign->end_at,
+                    ]);
+
+                    if ($campaign->apply_to_variants) {
+                        $this->applyToVariants($campaign, $product, $cp->discount_type, $cp->discount_value);
+                    }
+
+                    $cp->update(['applied_at' => now()]);
+                    $this->forgetProductCache($product->id);
+                    $count++;
+                } else {
+                    // اگه اعمال نشده، کاری نکن
+                    if (!$cp->applied_at) continue;
+
+                    // بازگردانی
+                    $product->update([
+                        'discount_value'    => $cp->previous_discount_value,
+                        'discount_type'     => $cp->previous_discount_type,
+                        'discount_start_at' => $cp->previous_discount_start_at,
+                        'discount_end_at'   => $cp->previous_discount_end_at,
+                    ]);
+
+                    $this->revertVariants($campaign, $product);
+                    $cp->update(['applied_at' => null]);
+                    $this->forgetProductCache($product->id);
+                    $count++;
+                }
+            }
+        });
+
+        return $count;
+    }
+    protected function applyToVariants(
+        DiscountCampaign $campaign,
+        Product $product,
+        string $type,
+        int $value
+    ): void {
+        foreach ($product->variants as $variant) {
+            // اگه قبلاً ثبت شده، صرف‌نظر کن
+            $exists = CampaignVariant::where('campaign_id', $campaign->id)
+                ->where('variant_id', $variant->id)->exists();
+            if ($exists) continue;
+
+            CampaignVariant::create([
+                'campaign_id'                => $campaign->id,
+                'variant_id'                 => $variant->id,
+                'product_id'                 => $product->id,
+                'discount_type'              => $type,
+                'discount_value'             => $value,
+                'previous_discount_value'    => $variant->discount_value,
+                'previous_discount_type'     => $variant->discount_type,
+                'previous_discount_start_at' => $variant->discount_start_at,
+                'previous_discount_end_at'   => $variant->discount_end_at,
+                'applied_at'                 => now(),
+            ]);
+
+            $variant->update([
+                'discount_value'    => $value,
+                'discount_type'     => $type,
+                'discount_start_at' => $campaign->start_at,
+                'discount_end_at'   => $campaign->end_at,
+            ]);
+            Cache::forget("variant_final_price_{$variant->id}");
+        }
+    }
+
+    protected function revertVariants(DiscountCampaign $campaign, Product $product): void
+    {
+        $cvs = CampaignVariant::where('campaign_id', $campaign->id)
+            ->where('product_id', $product->id)->get();
+
+        foreach ($cvs as $cv) {
+            $variant = $cv->variant;
+            if ($variant) {
+                $variant->update([
+                    'discount_value'    => $cv->previous_discount_value,
+                    'discount_type'     => $cv->previous_discount_type,
+                    'discount_start_at' => $cv->previous_discount_start_at,
+                    'discount_end_at'   => $cv->previous_discount_end_at,
+                ]);
+                Cache::forget("variant_final_price_{$variant->id}");
+            }
+            $cv->delete();
+        }
+    }
+    /**
      * خروج یک محصول از کمپین (بازگردانی)
      */
     public function revertProduct(DiscountCampaign $campaign, int $productId): bool
     {
-        return DB::transaction(function () use ($campaign, $productId) {
-            $cp = CampaignProduct::where('campaign_id', $campaign->id)
-                ->where('product_id', $productId)->first();
-            if (!$cp) return false;
+        $cp = CampaignProduct::where('campaign_id', $campaign->id)
+            ->where('product_id', $productId)->first();
+        if (!$cp) return false;
 
-            $product = Product::find($productId);
-            if ($product) {
-                $product->update([
-                    'discount_value'    => $cp->previous_discount_value,
-                    'discount_type'     => $cp->previous_discount_type,
-                    'discount_start_at' => $cp->previous_discount_start_at,
-                    'discount_end_at'   => $cp->previous_discount_end_at,
-                ]);
-                $this->forgetProductCache($product->id);
-            }
-
-            foreach (
-                CampaignVariant::where('campaign_id', $campaign->id)
-                    ->where('product_id', $productId)->get() as $cv
-            ) {
-                $variant = $cv->variant;
-                if ($variant) {
-                    $variant->update([
-                        'discount_value'    => $cv->previous_discount_value,
-                        'discount_type'     => $cv->previous_discount_type,
-                        'discount_start_at' => $cv->previous_discount_start_at,
-                        'discount_end_at'   => $cv->previous_discount_end_at,
-                    ]);
-                    Cache::forget("variant_final_price_{$variant->id}");
-                }
-                $cv->delete();
-            }
-
+        // اگه اعمال نشده بود، فقط pivot رو پاک کن
+        if (!$cp->applied_at) {
             $cp->delete();
             return true;
-        });
+        }
+
+        $product = Product::find($productId);
+        if ($product) {
+            $product->update([
+                'discount_value'    => $cp->previous_discount_value,
+                'discount_type'     => $cp->previous_discount_type,
+                'discount_start_at' => $cp->previous_discount_start_at,
+                'discount_end_at'   => $cp->previous_discount_end_at,
+            ]);
+            $this->revertVariants($campaign, $product);
+            $this->forgetProductCache($product->id);
+        }
+
+        $cp->delete();
+        return true;
     }
 
-    /**
-     * لغو کل کمپین
-     */
-    public function revertAll(DiscountCampaign $campaign): int
-    {
-        $count = 0;
-        foreach ($campaign->campaignProducts()->pluck('product_id') as $pid) {
-            if ($this->revertProduct($campaign, $pid)) $count++;
-        }
-        $campaign->update(['status' => 'canceled']);
-        return $count;
-    }
+
 
     /**
      * آپدیت تخفیف یک محصول داخل کمپین

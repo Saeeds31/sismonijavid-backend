@@ -18,14 +18,15 @@ class ProcessCampaignsCommand extends Command
 
         // 1) کمپین‌های draft که زمان شروعشون رسیده → active
         $toActivate = DiscountCampaign::where('status', 'draft')
-            ->where(fn ($q) => $q->whereNull('start_at')->orWhere('start_at', '<=', $now))
-            ->where(fn ($q) => $q->whereNull('end_at')->orWhere('end_at', '>', $now))
+            ->where(fn($q) => $q->whereNull('start_at')->orWhere('start_at', '<=', $now))
+            ->where(fn($q) => $q->whereNull('end_at')->orWhere('end_at', '>', $now))
             ->get();
 
         $this->info("→ " . $toActivate->count() . " کمپین برای فعال‌سازی");
         if (!$dry) {
             foreach ($toActivate as $c) {
                 $c->update(['status' => 'active']);
+                $service->syncToProducts($c);        // ✅ اضافه کن
                 $this->line("  ✅ فعال شد: #{$c->id} {$c->title}");
             }
         }
@@ -39,15 +40,13 @@ class ProcessCampaignsCommand extends Command
         $this->info("→ " . $toFinish->count() . " کمپین برای پایان‌دهی");
         if (!$dry) {
             foreach ($toFinish as $c) {
-                $count = $service->revertAll($c); // revert + status=canceled داخلی
                 $c->update(['status' => 'finished']);
-                $this->line("  ✅ پایان یافت: #{$c->id} {$c->title} ({$count} محصول بازگردانی)");
+                $service->syncToProducts($c);        // ✅ این هم
+                $this->line("  ✅ پایان یافت: #{$c->id} {$c->title}");
             }
         }
 
         // 3) کمپین‌های canceled/paused که هنوز بازگردانی نشدن → احتیاطی
-        //    (در حالت عادی نیازی نیست چون revertAll در destroy صدا زده می‌شه)
-
         $this->info('✅ انجام شد');
         return self::SUCCESS;
     }

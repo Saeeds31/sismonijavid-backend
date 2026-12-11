@@ -73,7 +73,6 @@ class DiscountCampaignController extends Controller
     }
 
     // ===== ویرایش =====
-
     public function update(Request $request, DiscountCampaign $campaign)
     {
         $data = $request->validate([
@@ -85,7 +84,20 @@ class DiscountCampaignController extends Controller
             'apply_to_variants' => 'boolean',
         ]);
 
+        $oldStatus = $campaign->status;
         $campaign->update($data);
+        $newStatus = $campaign->status;
+
+        // ✅ اگه وضعیت تغییر کرد، محصولات رو همگام کن
+        if ($oldStatus !== $newStatus) {
+            $affected = $this->service->syncToProducts($campaign);
+
+            return response()->json([
+                'message' => "به‌روزرسانی شد. {$affected} محصول همگام‌سازی شد",
+                'data'    => $campaign,
+                'synced'  => $affected,
+            ]);
+        }
 
         return response()->json(['message' => 'به‌روزرسانی شد', 'data' => $campaign]);
     }
@@ -94,13 +106,17 @@ class DiscountCampaignController extends Controller
 
     public function destroy(DiscountCampaign $campaign)
     {
-        $count = $this->service->revertAll($campaign);
+        // قبل از حذف، محصولات رو با previous بازگردون
+        $campaign->update(['status' => 'canceled']);
+        $count = $this->service->syncToProducts($campaign);
+
         $campaign->delete();
 
         return response()->json([
             'message' => "کمپین حذف شد و {$count} محصول بازگردانی شد",
         ]);
     }
+
 
     // ===== اعمال محصولات =====
 
@@ -199,7 +215,8 @@ class DiscountCampaignController extends Controller
 
     public function revert(DiscountCampaign $campaign)
     {
-        $count = $this->service->revertAll($campaign);
+        $campaign->update(['status' => 'canceled']);
+        $count = $this->service->syncToProducts($campaign);
         return response()->json(['message' => "کمپین لغو شد و {$count} محصول بازگردانی شد"]);
     }
 
