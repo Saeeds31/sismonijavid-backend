@@ -124,12 +124,15 @@ class CardTransferController extends Controller
         // بررسی کوپن
         $discountAmount = 0;
         $coupon = null;
-
+        $hasProductDiscount = $cartItems->contains(
+            fn($item) => (float) $item->price_final < (float) $item->price_original
+        );
         if ($request->filled('coupon_code')) {
             $couponResult = (new CouponService)->validateAndCalculate(
                 $request->coupon_code,
                 $subtotal,
-                $user->id
+                $user->id,
+                $hasProductDiscount
             );
 
             if (!$couponResult['success']) {

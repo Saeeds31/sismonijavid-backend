@@ -745,10 +745,12 @@ class OrdersController extends Controller
         // 5. بررسی و محاسبه تخفیف با CouponService
         $discountAmount = 0;
         $coupon = null;
-
+        $hasProductDiscount = $cartItems->contains(
+            fn($item) => (float) $item->price_final < (float) $item->price_original
+        );
         if ($request->filled('coupon_code')) {
             $couponResult = (new CouponService)
-                ->validateAndCalculate($request->coupon_code, $subtotal, $user->id);
+                ->validateAndCalculate($request->coupon_code, $subtotal, $user->id, $hasProductDiscount);
 
             if (!$couponResult['success']) {
                 return response()->json(['message' => $couponResult['message']], 422);
@@ -1184,29 +1186,23 @@ class OrdersController extends Controller
         // 5) محاسبه تخفیف کپن
         // --------------------------------------------------------
         $couponDiscount = 0;
-
+        $hasProductDiscount = $productDiscount > 0;
         if ($request->coupon_code) {
-            $coupon = Coupon::where('code', $request->coupon_code)
-                ->where('status', true)
-                ->where('start_date', '<=', now())
-                ->where('end_date', '>=', now())
-                ->first();
+            $couponResult = (new CouponService)->validateAndCalculate(
+                $request->coupon_code,
+                $subtotal,
+                $user->id,
+                $hasProductDiscount
+            );
 
-            if ($coupon && $subtotal >= $coupon->min_purchase) {
-
-                if ($coupon->type === 'percent') {
-                    $couponDiscount = ($subtotal * $coupon->value) / 100;
-                } else {
-                    $couponDiscount = $coupon->value;
-                }
-
-                if (
-                    $coupon->max_discount &&
-                    $couponDiscount > $coupon->max_discount
-                ) {
-                    $couponDiscount = $coupon->max_discount;
-                }
+            if (!$couponResult['success']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $couponResult['message'],
+                ], 422);
             }
+
+            $couponDiscount = $couponResult['discount'];
         }
 
         // --------------------------------------------------------

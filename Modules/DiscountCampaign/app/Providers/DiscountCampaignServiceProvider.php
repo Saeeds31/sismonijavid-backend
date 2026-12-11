@@ -8,7 +8,7 @@ use Nwidart\Modules\Traits\PathNamespace;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Illuminate\Console\Scheduling\Schedule;
-use Modules\DiscountCampaign\Console\ProcessCampaignsCommand;
+use Modules\DiscountCampaign\Console\Commands\ProcessCampaignsCommand;
 
 class DiscountCampaignServiceProvider extends ServiceProvider
 {

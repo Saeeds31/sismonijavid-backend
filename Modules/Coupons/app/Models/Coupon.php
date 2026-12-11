@@ -20,10 +20,12 @@ class Coupon extends Model
         'start_date',
         'end_date',
         'status',
+        'with_product_discount',
     ];
     protected $casts = [
         'start_date' => 'datetime',
         'end_date' => 'datetime',
         'status' => 'boolean',
+        'with_product_discount' => 'boolean',
     ];
 }

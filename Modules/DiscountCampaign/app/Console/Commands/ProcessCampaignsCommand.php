@@ -1,6 +1,6 @@
 <?php
 
-namespace Modules\DiscountCampaign\Console;
+namespace Modules\DiscountCampaign\Console\Commands;
 
 use Illuminate\Console\Command;
 use Modules\DiscountCampaign\Models\DiscountCampaign;

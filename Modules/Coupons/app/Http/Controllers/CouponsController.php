@@ -5,6 +5,7 @@ namespace Modules\Coupons\Http\Controllers;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Modules\Cart\Models\Cart;
 use Modules\Coupons\Http\Requests\CouponStoreRequest;
 use Modules\Coupons\Http\Requests\CouponUpdateRequest;
 use Modules\Coupons\Models\Coupon;
@@ -124,10 +125,16 @@ class CouponsController extends Controller
 
         $userId = $request->user()->id;
 
+        // ★ تشخیص وجود محصول تخفیف‌دار در سبد کاربر
+        $hasProductDiscount = Cart::where('user_id', $userId)
+            ->whereColumn('price_final', '<', 'price_original')
+            ->exists();
+
         $result = $this->couponService->validateAndCalculate(
             $request->code,
             $request->subtotal,
-            $userId
+            $userId,
+            $hasProductDiscount
         );
 
         if (!$result['success']) {

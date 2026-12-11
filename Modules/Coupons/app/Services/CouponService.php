@@ -8,11 +8,21 @@ use Illuminate\Support\Facades\DB;
 
 class CouponService
 {
+
     /**
      * Validate coupon and return discount amount.
+     *
+     * @param  string  $code
+     * @param  float   $subtotal
+     * @param  int     $userId
+     * @param  bool    $hasProductDiscount  آیا سبد خرید شامل محصول تخفیف‌دار است؟
      */
-    public function validateAndCalculate(string $code, float $subtotal, $userId)
-    {
+    public function validateAndCalculate(
+        string $code,
+        float $subtotal,
+        $userId,
+        bool $hasProductDiscount = false
+    ) {
         $coupon = Coupon::where('code', $code)->first();
 
         if (!$coupon) {
@@ -31,6 +41,14 @@ class CouponService
 
         if ($coupon->end_date && $coupon->end_date < $now) {
             return ['success' => false, 'message' => 'کد تخفیف منقضی شده'];
+        }
+
+        // ★  اگر کوپن اجازه تخفیف روی محصول تخفیف‌دار را ندارد
+        if (!$coupon->with_product_discount && $hasProductDiscount) {
+            return [
+                'success' => false,
+                'message' => 'این کد تخفیف برای سبدی که شامل محصول تخفیف‌دار است قابل استفاده نیست',
+            ];
         }
 
         // چک حداقل خرید
@@ -58,15 +76,13 @@ class CouponService
         // محاسبه مقدار تخفیف
         $discount = 0;
 
-        if ($coupon->type === 'percent') {
+        if ($coupon->type === 'percent' || $coupon->type === 'percentage') {
             $discount = ($subtotal * $coupon->value) / 100;
 
-            // اگر محدودیت سقف تخفیف داشت
             if ($coupon->max_discount && $discount > $coupon->max_discount) {
                 $discount = $coupon->max_discount;
             }
         } else {
-            // type = fixed
             $discount = $coupon->value;
         }
 
@@ -75,9 +91,9 @@ class CouponService
         }
 
         return [
-            'success'      => true,
-            'coupon'       => $coupon,
-            'discount'     => $discount,
+            'success'  => true,
+            'coupon'   => $coupon,
+            'discount' => $discount,
         ];
     }
 
