@@ -583,4 +583,43 @@ class DiscountCampaignService
             'series' => $series,
         ];
     }
+    public function checkHasSuccessfulOrders(DiscountCampaign $campaign): array
+    {
+        $productIds = $campaign->campaignProducts()->pluck('product_id')->all();
+
+        if (empty($productIds)) {
+            return [
+                'has_orders'     => false,
+                'orders_count'   => 0,
+                'total_revenue'  => 0,
+                'first_order_at' => null,
+                'last_order_at'  => null,
+            ];
+        }
+
+        $start = $campaign->start_at ?? $campaign->created_at;
+        $end   = $campaign->end_at   ?? now();
+
+        $row = DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereIn('order_items.product_id', $productIds)
+            ->where(fn($q) => $q->whereIn('orders.status', ['paid', 'completed', 'shipped', 'delivered'])
+                ->orWhere('orders.payment_status', 'paid'))
+            ->whereBetween('orders.created_at', [$start, $end])
+            ->selectRaw('
+            COUNT(DISTINCT orders.id) AS orders_count,
+            SUM(order_items.price * order_items.quantity) AS total_revenue,
+            MIN(orders.created_at) AS first_order_at,
+            MAX(orders.created_at) AS last_order_at
+        ')
+            ->first();
+
+        return [
+            'has_orders'     => ($row->orders_count ?? 0) > 0,
+            'orders_count'   => (int) ($row->orders_count ?? 0),
+            'total_revenue'  => (float) ($row->total_revenue ?? 0),
+            'first_order_at' => $row->first_order_at,
+            'last_order_at'  => $row->last_order_at,
+        ];
+    }
 }

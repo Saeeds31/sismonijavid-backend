@@ -4,6 +4,7 @@ namespace Modules\DiscountCampaign\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Modules\Categories\Models\Category;
@@ -103,13 +104,39 @@ class DiscountCampaignController extends Controller
     }
 
     // ===== حذف =====
+    /**
+     * بررسی می‌کنه آیا کمپین سفارش موفقی داشته یا نه.
+     *
+     * @return array{
+     *   has_orders: bool,
+     *   orders_count: int,
+     *   total_revenue: float,
+     *   first_order_at: string|null,
+     *   last_order_at: string|null
+     * }
+     */
 
     public function destroy(DiscountCampaign $campaign)
     {
-        // قبل از حذف، محصولات رو با previous بازگردون
+        // 🔒 چک سفارش موفق
+        $check = $this->service->checkHasSuccessfulOrders($campaign);
+
+        if ($check['has_orders']) {
+            return response()->json([
+                'message' => sprintf(
+                    'این کمپین قابل حذف نیست. %d سفارش موفق با مجموع %s تومان در بازه‌ی این کمپین ثبت شده است. ' .
+                        'برای حذف، ابتدا وضعیت کمپین را به «لغو» تغییر دهید.',
+                    $check['orders_count'],
+                    number_format($check['total_revenue'])
+                ),
+                'code'    => 'CAMPAIGN_HAS_ORDERS',
+                'details' => $check,
+            ], 409); // Conflict
+        }
+
+        // ادامه‌ی حذف
         $campaign->update(['status' => 'canceled']);
         $count = $this->service->syncToProducts($campaign);
-
         $campaign->delete();
 
         return response()->json([
