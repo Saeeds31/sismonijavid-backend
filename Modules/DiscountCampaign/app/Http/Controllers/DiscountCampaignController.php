@@ -1,6 +1,6 @@
 <?php
 
-namespace Modules\DiscountCampaign\Http\Controllers\Admin;
+namespace Modules\DiscountCampaign\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -116,6 +116,13 @@ class DiscountCampaignController extends Controller
         ]);
 
         $result = $this->service->apply($campaign, $data['items']);
+        if (!empty($result['conflicts'])) {
+            return response()->json([
+                'message'   => 'برخی محصولات در کمپین‌های دیگر در حال استفاده هستند',
+                'result'    => $result,
+                'conflicts' => $result['conflicts'],
+            ], 409);
+        }
 
         return response()->json([
             'message' => "اعمال شد: {$result['applied']}، رد شد: {$result['skipped']}",
@@ -152,7 +159,10 @@ class DiscountCampaignController extends Controller
         ]);
 
         $res = $this->service->updateProductDiscount(
-            $campaign, $productId, $data['discount_type'], $data['discount_value']
+            $campaign,
+            $productId,
+            $data['discount_type'],
+            $data['discount_value']
         );
 
         return response()->json(
@@ -173,7 +183,10 @@ class DiscountCampaignController extends Controller
         ]);
 
         $res = $this->service->bulkUpdateDiscount(
-            $campaign, $data['product_ids'], $data['discount_type'], $data['discount_value']
+            $campaign,
+            $data['product_ids'],
+            $data['discount_type'],
+            $data['discount_value']
         );
 
         return response()->json([
@@ -209,7 +222,7 @@ class DiscountCampaignController extends Controller
 
         $products = Product::query()
             ->where('status', 'published')
-            ->whereHas('categories', fn ($q) => $q->whereIn('categories.id', $ids))
+            ->whereHas('categories', fn($q) => $q->whereIn('categories.id', $ids))
             ->limit($max)
             ->get(['id', 'title', 'price', 'main_image', 'stock']);
 
@@ -256,5 +269,63 @@ class DiscountCampaignController extends Controller
             $children = Category::whereIn('parent_id', $children)->pluck('id')->all();
         }
         return array_values(array_unique($all));
+    }
+    /**
+     * چک همپوشانی محصولات قبل از افزودن
+     *
+     * body: { product_ids: [1,2,3], campaign_id?: 5 }
+     */
+    public function checkConflicts(Request $request)
+    {
+        $data = $request->validate([
+            'product_ids'   => 'required|array|min:1',
+            'product_ids.*' => 'integer|exists:products,id',
+            'campaign_id'   => 'nullable|integer|exists:discount_campaigns,id',
+        ]);
+
+        $conflicts = $this->service->findConflicts($data['product_ids'], $data['campaign_id'] ?? null);
+
+        $out = [];
+        foreach ($conflicts as $productId => $campaign) {
+            $p = Product::find($productId);
+            $out[] = [
+                'product_id'      => $productId,
+                'product_title'   => $p?->title,
+                'campaign_id'     => $campaign->id,
+                'campaign_title'  => $campaign->title,
+                'campaign_status' => $campaign->status,
+            ];
+        }
+
+        return response()->json(['conflicts' => $out]);
+    }
+    // کنترلر
+    public function dailySales(DiscountCampaign $campaign)
+    {
+        return response()->json([
+            'data' => $this->service->dailySales($campaign),
+        ]);
+    }
+
+    public function compare(Request $request)
+    {
+        $data = $request->validate([
+            'campaign_ids'   => 'required|array|min:1|max:5',
+            'campaign_ids.*' => 'integer|exists:discount_campaigns,id',
+        ]);
+
+        return response()->json([
+            'data' => $this->service->compareCampaigns($data['campaign_ids']),
+        ]);
+    }
+
+    // همه‌ی کمپین‌ها برای انتخاب (مقایسه)
+    public function listForCompare()
+    {
+        return response()->json([
+            'data' => DiscountCampaign::orderByDesc('created_at')
+                ->limit(100)
+                ->get(['id', 'title', 'status', 'start_at', 'end_at']),
+        ]);
     }
 }

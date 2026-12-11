@@ -1,7 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
-use Modules\DiscountCampaign\Http\Controllers\Admin\DiscountCampaignController;
+use Modules\DiscountCampaign\Http\Controllers\DiscountCampaignController;
 
 Route::prefix('v1/admin/discount-campaigns')
     ->middleware(['auth:sanctum'])
@@ -17,7 +17,7 @@ Route::prefix('v1/admin/discount-campaigns')
         // محصولات
         Route::post('/{campaign}/products',           [DiscountCampaignController::class, 'syncProducts']);
         Route::delete('/{campaign}/products',         [DiscountCampaignController::class, 'removeProducts']);
-        Route::patch('/{campaign}/products/{product}',[DiscountCampaignController::class, 'updateProductDiscount']);
+        Route::patch('/{campaign}/products/{product}', [DiscountCampaignController::class, 'updateProductDiscount']);
         Route::patch('/{campaign}/bulk-discount',     [DiscountCampaignController::class, 'bulkUpdateDiscount']);
 
         // لغو
@@ -29,4 +29,8 @@ Route::prefix('v1/admin/discount-campaigns')
         // کمکی
         Route::post('/preview-category',              [DiscountCampaignController::class, 'previewByCategory']);
         Route::get('/search/products',                [DiscountCampaignController::class, 'searchProducts']);
+        Route::post('/check-conflicts', [DiscountCampaignController::class, 'checkConflicts']);
+        Route::get('/{campaign}/daily-sales',   [DiscountCampaignController::class, 'dailySales']);
+        Route::post('/compare',                 [DiscountCampaignController::class, 'compare']);
+        Route::get('/list/for-compare',         [DiscountCampaignController::class, 'listForCompare']);
     });

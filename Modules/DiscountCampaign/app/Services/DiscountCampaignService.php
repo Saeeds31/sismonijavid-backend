@@ -14,6 +14,60 @@ use Modules\Products\Models\ProductVariant;
 class DiscountCampaignService
 {
     /**
+     * چک می‌کنه آیا این محصول در کمپین دیگه‌ای (غیر از $excludeCampaignId) در حال استفاده‌ست.
+     * کمپین‌های «فعال» و «در انتظار (draft با تاریخ آینده)» به عنوان مشغول در نظر گرفته می‌شن.
+     * کمپین‌های canceled / finished / paused بلوکه نمی‌کنن.
+     *
+     * @return DiscountCampaign|null  کمپین متضاد یا null
+     */
+    public function findConflictingCampaign(int $productId, ?int $excludeCampaignId = null): ?DiscountCampaign
+    {
+        $query = CampaignProduct::query()
+            ->where('product_id', $productId)
+            ->whereHas('campaign', function ($q) {
+                $q->whereIn('status', ['active', 'draft'])
+                    ->where(function ($qq) {
+                        // کمپین هنوز منقضی نشده
+                        $qq->whereNull('end_at')->orWhere('end_at', '>', now());
+                    });
+            });
+
+        if ($excludeCampaignId) {
+            $query->where('campaign_id', '!=', $excludeCampaignId);
+        }
+
+        $cp = $query->with('campaign:id,title,status,start_at,end_at')->first();
+
+        return $cp?->campaign;
+    }
+
+    /**
+     * چک گروهی — برای پیش‌نمایش قبل از اعمال
+     *
+     * @return array<int, DiscountCampaign>  آرایه‌ی product_id => کمپین متضاد
+     */
+    public function findConflicts(array $productIds, ?int $excludeCampaignId = null): array
+    {
+        $query = CampaignProduct::query()
+            ->whereIn('product_id', $productIds)
+            ->whereHas('campaign', function ($q) {
+                $q->whereIn('status', ['active', 'draft'])
+                    ->where(function ($qq) {
+                        $qq->whereNull('end_at')->orWhere('end_at', '>', now());
+                    });
+            });
+
+        if ($excludeCampaignId) {
+            $query->where('campaign_id', '!=', $excludeCampaignId);
+        }
+
+        $result = [];
+        foreach ($query->with('campaign:id,title,status,start_at,end_at')->get() as $cp) {
+            $result[$cp->product_id] = $cp->campaign;
+        }
+        return $result;
+    }
+    /**
      * اعمال کمپین روی محصولات با تخفیف اختصاصی هر محصول.
      *
      * items: [
@@ -29,12 +83,34 @@ class DiscountCampaignService
         $applied = 0;
         $skipped = 0;
         $errors  = [];
+        $conflicts = [];  // ← جدید: [{product_id, product_title, campaign_id, campaign_title}]
 
-        DB::transaction(function () use ($campaign, $items, &$applied, &$skipped, &$errors) {
-            $productIds = array_column($items, 'product_id');
-            $products   = Product::whereIn('id', $productIds)->get()->keyBy('id');
+        // چک همپوشانی قبل از هر کاری
+        $productIds = array_column($items, 'product_id');
+        $conflictMap = $this->findConflicts($productIds, $campaign->id);
+        $products = Product::whereIn('id', $productIds)->get()->keyBy('id');
 
-            foreach ($items as $item) {
+        // فیلتر آیتم‌های متضاد
+        $cleanItems = [];
+        foreach ($items as $item) {
+            $pid = $item['product_id'] ?? null;
+            if (isset($conflictMap[$pid])) {
+                $other = $conflictMap[$pid];
+                $conflicts[] = [
+                    'product_id'      => $pid,
+                    'product_title'   => $products->get($pid)?->title ?? "محصول #{$pid}",
+                    'campaign_id'     => $other->id,
+                    'campaign_title'  => $other->title,
+                    'campaign_status' => $other->status,
+                ];
+                $skipped++;
+                continue;
+            }
+            $cleanItems[] = $item;
+        }
+
+        DB::transaction(function () use ($campaign, $cleanItems, $products, &$applied, &$skipped, &$errors) {
+            foreach ($cleanItems as $item) {
                 $productId = $item['product_id'] ?? null;
                 $product   = $products->get($productId);
 
@@ -45,8 +121,9 @@ class DiscountCampaignService
                 }
 
                 if (CampaignProduct::where('campaign_id', $campaign->id)
-                        ->where('product_id', $productId)->exists()) {
-                    $errors[] = "محصول #{$productId} قبلاً در کمپین بوده";
+                    ->where('product_id', $productId)->exists()
+                ) {
+                    $errors[] = "محصول #{$productId} قبلاً در همین کمپین بوده";
                     $skipped++;
                     continue;
                 }
@@ -94,9 +171,8 @@ class DiscountCampaignService
             }
         });
 
-        return compact('applied', 'skipped', 'errors');
+        return compact('applied', 'skipped', 'errors', 'conflicts');
     }
-
     /**
      * خروج یک محصول از کمپین (بازگردانی)
      */
@@ -118,8 +194,10 @@ class DiscountCampaignService
                 $this->forgetProductCache($product->id);
             }
 
-            foreach (CampaignVariant::where('campaign_id', $campaign->id)
-                         ->where('product_id', $productId)->get() as $cv) {
+            foreach (
+                CampaignVariant::where('campaign_id', $campaign->id)
+                    ->where('product_id', $productId)->get() as $cv
+            ) {
                 $variant = $cv->variant;
                 if ($variant) {
                     $variant->update([
@@ -195,7 +273,8 @@ class DiscountCampaignService
      */
     public function bulkUpdateDiscount(DiscountCampaign $campaign, array $productIds, string $type, int $value): array
     {
-        $applied = 0; $failed = [];
+        $applied = 0;
+        $failed = [];
         foreach ($productIds as $pid) {
             $res = $this->updateProductDiscount($campaign, $pid, $type, $value);
             if ($res['ok']) $applied++;
@@ -224,8 +303,8 @@ class DiscountCampaignService
         $sales = DB::table('order_items')
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->whereIn('order_items.product_id', $productIds)
-            ->where(fn ($q) => $q->whereIn('orders.status', ['paid', 'completed', 'shipped', 'delivered'])
-                                 ->orWhere('orders.payment_status', 'paid'))
+            ->where(fn($q) => $q->whereIn('orders.status', ['paid', 'completed', 'shipped', 'delivered'])
+                ->orWhere('orders.payment_status', 'paid'))
             ->whereBetween('orders.created_at', [$start, $end])
             ->selectRaw('
                 order_items.product_id,
@@ -254,7 +333,7 @@ class DiscountCampaignService
             ];
         })->sortByDesc('total_revenue')->values();
 
-        $bySource = $items->groupBy('source')->map(fn ($g, $src) => [
+        $bySource = $items->groupBy('source')->map(fn($g, $src) => [
             'source'  => $src,
             'count'   => $g->count(),
             'qty'     => $g->sum('total_qty'),
@@ -329,6 +408,88 @@ class DiscountCampaignService
             'by_source'      => [],
             'start'          => null,
             'end'            => null,
+        ];
+    }
+    /**
+     * سری فروش روزانه برای نمودار خطی
+     */
+    public function dailySales(DiscountCampaign $campaign): array
+    {
+        $productIds = $campaign->campaignProducts()->pluck('product_id')->all();
+        if (empty($productIds)) return [];
+
+        $start = $campaign->start_at ?? $campaign->created_at;
+        $end   = $campaign->end_at   ?? now();
+
+        $rows = DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->whereIn('order_items.product_id', $productIds)
+            ->where(fn($q) => $q->whereIn('orders.status', ['paid', 'completed', 'shipped', 'delivered'])
+                ->orWhere('orders.payment_status', 'paid'))
+            ->whereBetween('orders.created_at', [$start, $end])
+            ->selectRaw("
+            DATE(orders.created_at) as date,
+            SUM(order_items.quantity) as qty,
+            SUM(order_items.price * order_items.quantity) as revenue
+        ")
+            ->groupBy('date')
+            ->orderBy('date')
+            ->get()
+            ->keyBy('date');
+
+        // پر کردن روزهای خالی
+        $out = [];
+        $cursor = \Carbon\Carbon::parse($start)->startOfDay();
+        $last   = \Carbon\Carbon::parse($end)->startOfDay();
+        while ($cursor->lte($last)) {
+            $key = $cursor->toDateString();
+            $row = $rows->get($key);
+            $out[] = [
+                'date'    => $key,
+                'qty'     => (int)   ($row->qty     ?? 0),
+                'revenue' => (float) ($row->revenue ?? 0),
+            ];
+            $cursor->addDay();
+        }
+        return $out;
+    }
+
+    /**
+     * مقایسه چند کمپین
+     *
+     * @param array<int> $campaignIds
+     * @return array   ['campaigns' => [...], 'series' => [date => [id => revenue]]]
+     */
+    public function compareCampaigns(array $campaignIds): array
+    {
+        $campaigns = DiscountCampaign::whereIn('id', $campaignIds)->get(['id', 'title', 'start_at', 'end_at']);
+
+        $series = []; // date => [id => revenue]
+        $totals = []; // id => total_revenue
+
+        foreach ($campaigns as $c) {
+            $daily = $this->dailySales($c);
+            $totals[$c->id] = 0;
+            foreach ($daily as $row) {
+                $series[$row['date']] = $series[$row['date']] ?? [];
+                $series[$row['date']][$c->id] = $row['revenue'];
+                $totals[$c->id] += $row['revenue'];
+            }
+        }
+
+        // مرتب‌سازی تاریخ‌ها
+        ksort($series);
+
+        return [
+            'campaigns' => $campaigns->map(fn($c) => [
+                'id'            => $c->id,
+                'title'         => $c->title,
+                'start_at'      => $c->start_at,
+                'end_at'        => $c->end_at,
+                'total_revenue' => $totals[$c->id] ?? 0,
+            ])->values(),
+            'dates'  => array_keys($series),
+            'series' => $series,
         ];
     }
 }
