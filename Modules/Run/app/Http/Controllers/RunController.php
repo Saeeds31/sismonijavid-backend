@@ -76,6 +76,7 @@ class RunController extends Controller
             'Wallet'   => 'کیف پول',
             'WalletTransaction'   => 'تراکنش کیف پول',
             'manager'   => 'مدیریت',
+            'DiscountCampaign'   => 'کمپین تخفیفی',
         ];
         $actions = [
             'view'   => 'مشاهده',
