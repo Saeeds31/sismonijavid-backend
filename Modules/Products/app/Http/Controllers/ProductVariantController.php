@@ -142,6 +142,7 @@ class ProductVariantController extends Controller
             'variants.*.id' => 'nullable|exists:product_variants,id',
             'variants.*.sku' => 'nullable|string|max:255',
             'variants.*.price' => 'exclude_if:variants,[]|required|numeric',
+            'variants.*.in_store_price' => 'exclude_if:variants,[]|required|numeric',
             'variants.*.stock' => 'nullable|integer',
             'variants.*.discount_value' => ['nullable', 'integer', 'min:0'],
             'variants.*.discount_type' => ['nullable', 'in:percent,fixed'],
@@ -164,6 +165,7 @@ class ProductVariantController extends Controller
                 // ساخت تنوع فیک جدید
                 $fakeVariant = $product->variants()->create([
                     'price'    => $product->price,
+                    'in_store_price'    => $product->in_store_price,
                     'stock'    => $product->stock ?? 0,
                     'sku'      => $product->sku,
                 ]);

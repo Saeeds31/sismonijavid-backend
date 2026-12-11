@@ -59,6 +59,7 @@
             "Modules\\ArticleCategories\\": "Modules/ArticleCategories/app/",
             "Modules\\Coupons\\": "Modules/Coupons/app/",
             "Modules\\Banners\\": "Modules/Banners/app/",
+            "Modules\\DiscountCampaign\\": "Modules/DiscountCampaign/app/",
             "Modules\\Comments\\": "Modules/Comments/app/",
             "Modules\\Shipping\\": "Modules/Shipping/app/",
             "Modules\\Orders\\": "Modules/Orders/app/",

@@ -1,0 +1,13 @@
+{
+    "name": "DiscountCampaign",
+    "alias": "discountcampaign",
+    "description": "ماژول کمپین‌های تخفیفی چندمحصولی با تخفیف اختصاصی هر محصول",
+    "keywords": ["discount", "campaign", "promotion"],
+    "priority": 0,
+    "providers": [
+        "Modules\\DiscountCampaign\\Providers\\DiscountCampaignServiceProvider"
+    ],
+    "aliases": {},
+    "files": [],
+    "requires": ["Products", "Categories"]
+}
