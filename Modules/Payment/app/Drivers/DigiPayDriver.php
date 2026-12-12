@@ -96,7 +96,7 @@ class DigiPayDriver implements GatewayInterface
         // برای Credit/BNPL باید basketDetailsDto هم اضافه بشه
         // در متد pay() درایور DigiPayDriver، قبل از ساخت payload
         $basketItems = [];
-        $type = 13;
+        $type = 11;
         if ($order) {
             foreach ($order->items as $item) {
                 $product = $item->product;
@@ -151,7 +151,11 @@ class DigiPayDriver implements GatewayInterface
         $trackingCode = $callback['trackingCode'] ?? null;
         $providerId   = $callback['providerId'] ?? null;
         $type         = (int) ($callback['type'] ?? 0); // نوع واقعی خرید از callback
-
+        Log::info('DigiPay Callback', [
+            'type' => $type,
+            'trackingCode' => $trackingCode,
+            'providerId' => $providerId,
+        ]);
         if (!$trackingCode || !$providerId) {
             throw new PaymentFailedException('دیجی‌پی: پارامترهای ضروری در کال‌بک وجود ندارند.');
         }
