@@ -372,4 +372,138 @@ class DiscountCampaignController extends Controller
                 ->get(['id', 'title', 'status', 'start_at', 'end_at']),
         ]);
     }
+    public function showBySlug(string $slug)
+    {
+        $campaign = DiscountCampaign::query()
+            ->where('slug', $slug)
+            ->whereIn('status', ['active', 'paused'])
+            ->with([
+                'campaignProducts.product:id,title,price,main_image,stock,slug',
+                'campaignProducts.product.categories:id,title,slug',
+                'campaignProducts.sourceCategory:id,title',
+            ])
+            ->first();
+
+        if (! $campaign) {
+            return response()->json([
+                'message' => 'کمپین یافت نشد یا فعال نیست.',
+                'code'    => 'CAMPAIGN_NOT_FOUND',
+            ], 404);
+        }
+
+        // ── ساخت لیست محصولات تمیز
+        $products = $campaign->campaignProducts->map(function ($cp) {
+            $product = $cp->product;
+            if (! $product) return null;
+
+            $original = (int) $product->price;
+            $discountValue = (int) $cp->discount_value;
+            $final = $cp->discount_type === 'percent'
+                ? (int) round($original - ($original * $discountValue / 100))
+                : max(0, $original - $discountValue);
+
+            return [
+                'id'              => $product->id,
+                'title'           => $product->title,
+                'slug'            => $product->slug,
+                'main_image'      => $product->main_image,
+                'stock'           => $product->stock,
+                'price'           => $original,
+                'final_price'     => $final,
+                'discount_type'   => $cp->discount_type,
+                'discount_value'  => $discountValue,
+                'discount_percent' => $original > 0
+                    ? (int) round(($original - $final) / $original * 100)
+                    : 0,
+                // شناسه‌ی دسته‌های محصول (برای گروه‌بندی)
+                'category_ids'    => $product->categories->pluck('id')->all(),
+                'category_titles' => $product->categories->pluck('title')->all(),
+            ];
+        })->filter()->values();
+
+        // ── گروه‌بندی بر اساس پرتکرارترین دسته
+        $groups = $this->groupProductsByCategory($products, 5);
+
+        return response()->json([
+            'data' => [
+                'id'          => $campaign->id,
+                'title'       => $campaign->title,
+                'slug'        => $campaign->slug,
+                'description' => $campaign->description,
+                'status'      => $campaign->status,
+                'start_at'    => $campaign->start_at,
+                'end_at'      => $campaign->end_at,
+                'total_products' => $products->count(),
+                'groups'      => $groups,   // ← دسته‌بندی‌شده
+                'products'    => $products, // ← نسخه تخت (برای سازگاری)
+            ],
+        ]);
+    }
+
+    /**
+     * محصولات را بر اساس پرتکرارترین دسته گروه‌بندی می‌کند.
+     * هر دسته‌ای که تعداد محصولاتش >= $minPerGroup باشد، گروه مستقل می‌شود.
+     * بقیه در گروه "سایر محصولات" می‌روند.
+     */
+    protected function groupProductsByCategory($products, int $minPerGroup = 5): array
+    {
+        // شمارش هر دسته بین همه محصولات
+        $categoryCount = [];      // id => count
+        $categoryTitle = [];      // id => title
+
+        foreach ($products as $p) {
+            foreach ($p['category_ids'] as $idx => $catId) {
+                $categoryCount[$catId] = ($categoryCount[$catId] ?? 0) + 1;
+                $categoryTitle[$catId] = $p['category_titles'][$idx] ?? 'بدون دسته';
+            }
+        }
+
+        // دسته‌های واجد شرط (>= minPerGroup)، مرتب بر اساس تعداد نزولی
+        arsort($categoryCount);
+        $eligible = array_filter(
+            $categoryCount,
+            fn($c) => $c >= $minPerGroup
+        );
+
+        // ساخت گروه‌ها
+        $groups = [];
+        $assignedProductIds = [];
+
+        foreach ($eligible as $catId => $count) {
+            $groupProducts = $products->filter(function ($p) use ($catId) {
+                return in_array($catId, $p['category_ids'], true);
+            })->values();
+
+            if ($groupProducts->isEmpty()) continue;
+
+            $groups[] = [
+                'key'      => 'cat_' . $catId,
+                'type'     => 'category',
+                'title'    => $categoryTitle[$catId],
+                'count'    => $groupProducts->count(),
+                'products' => $groupProducts,
+            ];
+
+            foreach ($groupProducts as $gp) {
+                $assignedProductIds[$gp['id']] = true;
+            }
+        }
+
+        // باقی محصولات → «سایر محصولات»
+        $others = $products->filter(
+            fn($p) => ! isset($assignedProductIds[$p['id']])
+        )->values();
+
+        if ($others->isNotEmpty()) {
+            $groups[] = [
+                'key'      => 'others',
+                'type'     => 'others',
+                'title'    => 'سایر محصولات',
+                'count'    => $others->count(),
+                'products' => $others,
+            ];
+        }
+
+        return $groups;
+    }
 }

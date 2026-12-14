@@ -34,3 +34,7 @@ Route::prefix('v1/admin/discount-campaigns')
         Route::post('/compare',                 [DiscountCampaignController::class, 'compare']);
         Route::get('/list/for-compare',         [DiscountCampaignController::class, 'listForCompare']);
     });
+Route::prefix('v1/front/discount-campaigns')
+    ->group(function () {
+        Route::get('/{slug}', [DiscountCampaignController::class, 'showBySlug']);
+    });

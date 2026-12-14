@@ -245,6 +245,12 @@ class CallbackController extends Controller
                 return true;
             }
         }
+        if ($gateway === 'digipay') {
+            $result = $request->input('result');
+            if ($result === 'FAILURE') {
+                return true;
+            }
+        }
 
         return false;
     }

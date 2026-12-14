@@ -35,10 +35,8 @@ class DigiPayDriver implements GatewayInterface
     protected function getToken(): string
     {
         return Cache::remember('digipay_token', 3500, function () {
-            // ۱. ساخت Basic Auth
             $basicAuth = base64_encode($this->clientId . ':' . $this->clientSecret);
 
-            // ۲. لاگ کامل درخواست (بدون ماسک)
             $requestBody = [
                 'grant_type' => 'password',
                 'username'   => $this->username,
@@ -54,14 +52,12 @@ class DigiPayDriver implements GatewayInterface
                 'body'    => $requestBody,
             ]);
 
-            // ۳. ارسال درخواست
             try {
                 $response = Http::withHeaders([
                     'Authorization' => 'Basic ' . $basicAuth,
                     'Content-Type'  => 'application/x-www-form-urlencoded',
                 ])->asForm()->post("{$this->baseUrl}/oauth/token", $requestBody);
 
-                // ۴. لاگ پاسخ کامل (حتی اگه خطا باشه)
                 Log::info('DigiPay Token Response', [
                     'http_status' => $response->status(),
                     'body'        => $response->json(),
@@ -83,6 +79,7 @@ class DigiPayDriver implements GatewayInterface
             }
         });
     }
+
     public function pay(GatewayTransaction $transaction): string
     {
         $token = $this->getToken();
@@ -92,11 +89,9 @@ class DigiPayDriver implements GatewayInterface
         $order = $payable instanceof Order ? $payable : null;
         $user = $order?->user;
 
-        // طبق مستندات، برای خرید Wallet و IPG این فیلدها کافیه
-        // برای Credit/BNPL باید basketDetailsDto هم اضافه بشه
-        // در متد pay() درایور DigiPayDriver، قبل از ساخت payload
         $basketItems = [];
         $type = 11;
+
         if ($order) {
             foreach ($order->items as $item) {
                 $product = $item->product;
@@ -121,6 +116,10 @@ class DigiPayDriver implements GatewayInterface
             ],
         ];
 
+        Log::info('DigiPay Ticket Request', [
+            'url' => "{$this->baseUrl}/tickets/business?type={$type}",
+            'payload' => $payload,
+        ]);
 
         $response = Http::withToken($token)
             ->withHeaders([
@@ -131,7 +130,8 @@ class DigiPayDriver implements GatewayInterface
             ->throw()
             ->json();
 
-        // پاسخ شامل ticket و redirectUrl هست
+        Log::info('DigiPay Ticket Response', ['response' => $response]);
+
         $transaction->update([
             'authority' => $response['ticket'],
             'request_data' => $response,
@@ -147,54 +147,152 @@ class DigiPayDriver implements GatewayInterface
     {
         $token = $this->getToken();
 
-        // پارامترهای callback را از دیجی‌پی بگیر
         $trackingCode = $callback['trackingCode'] ?? null;
         $providerId   = $callback['providerId'] ?? null;
-        $type         = (int) ($callback['type'] ?? 0); // نوع واقعی خرید از callback
-        Log::info('DigiPay Callback', [
+        $type         = (int) ($callback['type'] ?? 0);
+        $result       = $callback['result'] ?? null;
+
+        Log::info('DigiPay Full Callback', [
             'type' => $type,
             'trackingCode' => $trackingCode,
             'providerId' => $providerId,
+            'result' => $result,
+            'amount' => $callback['amount'] ?? null,
+            'all' => $callback,
         ]);
+
+        if ($result === 'FAILURE') {
+            throw new PaymentFailedException(
+                'دیجی‌پی: پرداخت ناموفق بود یا توسط کاربر لغو شد.',
+                $callback
+            );
+        }
+
         if (!$trackingCode || !$providerId) {
             throw new PaymentFailedException('دیجی‌پی: پارامترهای ضروری در کال‌بک وجود ندارند.');
         }
 
-        // تطبیق مبلغ و شناسه سفارش
-        if ((int)$callback['amount'] !== $this->money->tomanToRial($transaction->amount) || (string)$providerId !== (string)$transaction->id) {
+        if (
+            (int)$callback['amount'] !== $this->money->tomanToRial($transaction->amount)
+            || (string)$providerId !== (string)$transaction->id
+        ) {
             throw new PaymentFailedException('دیجی‌پی: مبلغ یا شناسه سفارش با کال‌بک مطابقت ندارد.');
         }
 
-        // مرحله ۱: Verify
-        $verifyResponse = Http::withToken($token)
-            ->withHeaders(['Agent' => 'WEB', 'Digipay-Version' => '2022-02-02'])
-            ->post("{$this->baseUrl}/purchases/verify", [
-                'trackingCode' => $trackingCode,
-                'providerId'   => $providerId,
-                'type'         => $type,
-            ])->throw()->json();
+        // ==================== مرحله ۱: Verify ====================
+        $verifyResponse = null;
+        $maxAttempts = 3;
 
-        // بررسی موفقیت (طبق مستندات، پاسخ شامل result.status است)
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            Log::info('DigiPay Verify Request', [
+                'attempt' => $attempt,
+                'url' => "{$this->baseUrl}/purchases/verify?type={$type}",
+                'trackingCode' => $trackingCode,
+                'providerId' => $providerId,
+            ]);
+
+            $verifyHttpResponse = Http::withToken($token)
+                ->withHeaders(['Agent' => 'WEB', 'Digipay-Version' => '2022-02-02'])
+                ->post("{$this->baseUrl}/purchases/verify?type={$type}", [
+                    'trackingCode' => $trackingCode,
+                    'providerId'   => $providerId,
+                ]);
+
+            Log::info('DigiPay Verify Response', [
+                'attempt' => $attempt,
+                'http_status' => $verifyHttpResponse->status(),
+                'body' => $verifyHttpResponse->json(),
+            ]);
+
+            if ($verifyHttpResponse->successful()) {
+                $verifyResponse = $verifyHttpResponse->json();
+                break;
+            }
+
+            $errorStatus = $verifyHttpResponse->json('result.status');
+
+            Log::warning('DigiPay Verify Attempt Failed', [
+                'attempt' => $attempt,
+                'status' => $errorStatus,
+                'response' => $verifyHttpResponse->json(),
+            ]);
+
+            if ($errorStatus === 1000 && $attempt < $maxAttempts) {
+                sleep(3);
+                continue;
+            }
+
+            throw new PaymentFailedException(
+                $verifyHttpResponse->json('result.message') ?? 'دیجی‌پی: تایید پرداخت ناموفق بود.',
+                $verifyHttpResponse->json() ?? []
+            );
+        }
+
         if (($verifyResponse['result']['status'] ?? -1) !== 0) {
             throw new PaymentFailedException('دیجی‌پی: تایید پرداخت ناموفق بود.', $verifyResponse);
         }
 
-        // مرحله ۲: Deliver (فقط برای BNPL و Credit)
+        Log::info('DigiPay Verify Success', ['response' => $verifyResponse]);
+
+        // ==================== مرحله ۲: Deliver (فقط برای BNPL و Credit) ====================
         $deliverResponse = null;
+
         if (in_array($type, [5, 13])) {
-            $deliverResponse = Http::withToken($token)
+            // ⚠️ products باید آرایه‌ای از رشته‌ها (نام فارسی محصول) باشد
+            $products = [];
+            foreach ($transaction->payable->items as $item) {
+                $productName = $item->product->title ?? 'محصول';
+
+                // اضافه کردن نام variant
+                $variantName = $item->variant?->values
+                    ->pluck('value')
+                    ->filter()
+                    ->implode(' / ');
+
+                if ($variantName) {
+                    $productName .= ' - ' . $variantName;
+                }
+
+                $products[] = $productName;
+            }
+
+            Log::info('DigiPay Deliver Request', [
+                'url' => "{$this->baseUrl}/purchases/deliver?type={$type}",
+                'type' => $type,
+                'trackingCode' => $trackingCode,
+                'deliveryDate' => now()->timestamp * 1000,
+                'invoiceNumber' => (string) $transaction->id,
+                'products' => $products,
+            ]);
+
+            $deliverHttpResponse = Http::withToken($token)
                 ->withHeaders(['Agent' => 'WEB', 'Digipay-Version' => '2022-02-02'])
-                ->post("{$this->baseUrl}/purchases/deliver", [
-                    'trackingCode' => $trackingCode,
+                ->post("{$this->baseUrl}/purchases/deliver?type={$type}", [
                     'deliveryDate' => now()->timestamp * 1000,
                     'invoiceNumber' => (string) $transaction->id,
-                    'products' => [], // می‌توانی SKUها را اینجا بگذاری
-                    'type' => $type,
-                ])->throw()->json();
+                    'trackingCode' => $trackingCode,
+                    'products' => $products,
+                ]);
+
+            Log::info('DigiPay Deliver Response', [
+                'http_status' => $deliverHttpResponse->status(),
+                'body' => $deliverHttpResponse->json(),
+            ]);
+
+            if ($deliverHttpResponse->failed()) {
+                throw new PaymentFailedException(
+                    $deliverHttpResponse->json('result.message') ?? 'دیجی‌پی: تحویل خرید ناموفق بود.',
+                    $deliverHttpResponse->json() ?? []
+                );
+            }
+
+            $deliverResponse = $deliverHttpResponse->json();
 
             if (($deliverResponse['result']['status'] ?? -1) !== 0) {
                 throw new PaymentFailedException('دیجی‌پی: تحویل خرید (Deliver) ناموفق بود.', $deliverResponse);
             }
+
+            Log::info('DigiPay Deliver Success', ['response' => $deliverResponse]);
         }
 
         $transaction->update([

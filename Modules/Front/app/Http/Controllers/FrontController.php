@@ -11,6 +11,7 @@ use Modules\Articles\Models\Article;
 use Modules\Attributes\Models\Attribute;
 use Modules\Banners\Models\Banner;
 use Modules\Categories\Models\Category;
+use Modules\DiscountCampaign\Models\DiscountCampaign;
 use Modules\Menus\Models\Menu;
 use Modules\Products\Models\Product;
 use Modules\Products\Models\ProductVariant;
@@ -187,7 +188,65 @@ class FrontController extends Controller
             CacheService::TTL_ONE_MONTH,
             fn() => Article::latestArticles()
         );
+        // ===== کمپین فعال =====
+        // فقط کمپین active که الان در بازه‌ی زمانی‌اش هست — بدون کش
+        $activeCampaign = DiscountCampaign::query()
+            ->where('status', 'active')
+            ->where(function ($q) {
+                $q->whereNull('start_at')->orWhere('start_at', '<=', now());
+            })
+            ->where(function ($q) {
+                $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+            })
+            ->latest('start_at')
+            ->first();
 
+        if ($activeCampaign) {
+            $campaignProducts = $activeCampaign->campaignProducts()
+                ->with('product:id,title,slug,price,main_image,stock')
+                ->inRandomOrder()
+                ->limit(12)
+                ->get()
+                ->map(function ($cp) {
+                    $product = $cp->product;
+                    if (! $product) return null;
+
+                    $original = (int) $product->price;
+                    $discountValue = (int) $cp->discount_value;
+                    $final = $cp->discount_type === 'percent'
+                        ? (int) round($original - ($original * $discountValue / 100))
+                        : max(0, $original - $discountValue);
+
+                    return [
+                        'id'               => $product->id,
+                        'title'            => $product->title,
+                        'slug'             => $product->slug,
+                        'main_image'       => $product->main_image,
+                        'stock'            => $product->stock,
+                        'price'            => $original,
+                        'final_price'      => $final,
+                        'discount_type'    => $cp->discount_type,
+                        'discount_value'   => $discountValue,
+                        'discount_percent' => $original > 0
+                            ? (int) round(($original - $final) / $original * 100)
+                            : 0,
+                    ];
+                })
+                ->filter()
+                ->values();
+
+            $data['active_campaign'] = [
+                'id'          => $activeCampaign->id,
+                'title'       => $activeCampaign->title,
+                'slug'        => $activeCampaign->slug,
+                'description' => $activeCampaign->description,
+                'start_at'    => $activeCampaign->start_at,
+                'end_at'      => $activeCampaign->end_at,
+                'products'    => $campaignProducts,
+            ];
+        } else {
+            $data['active_campaign'] = null;
+        }
         return response()->json([
             'success' => true,
             'message' => 'اطلاعات صفحه اصلی',
