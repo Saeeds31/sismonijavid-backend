@@ -51,6 +51,12 @@ class PaymentFailureService
             if ($order->payment_status === 'failed') {
                 return;
             }
+            /*
+             * اگر تراکنش موفقی وجود دارد، نباید سفارش را fail کنیم.
+             */
+            if ($order->payment_status === 'paid') {
+                return;
+            }
             // s31
             $verifiedTransaction = $order->gatewayTransactions()
                 ->whereNotNull('verify_data')

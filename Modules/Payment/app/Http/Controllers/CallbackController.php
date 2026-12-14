@@ -109,6 +109,12 @@ class CallbackController extends Controller
                 transaction: $result['transaction'],
                 verify: $result['verify'],
             );
+            if (!$result['transaction']->fresh()->paid_at) {
+                return redirect(
+                    config('payment.front_url')
+                        . '/payment/result?status=failed'
+                );
+            }
             if ($result['transaction']->payable instanceof Order) {
                 $order = $result['transaction']->payable;
                 Cart::where('user_id', $order->user_id)->delete();
@@ -131,12 +137,13 @@ class CallbackController extends Controller
                 'exception' => (string) $e,
             ]);
             report($e);
-
+            $transaction = null;
             // ✅ در صورت خطا، سعی کنیم تراکنش رو پیدا کنیم و وضعیتش رو بروز کنیم
             try {
                 $transaction = $this->findTransaction($gateway, $request);
 
                 if ($transaction && $transaction->payable instanceof Order) {
+                    // سفارش پرداخت‌شده داخل failOrder رد نمی‌شود
                     $this->paymentFailureService->failOrder(
                         order: $transaction->payable,
                         gatewayTransaction: $transaction,
@@ -150,9 +157,15 @@ class CallbackController extends Controller
                 );
             }
 
+            // اگر خطا بعد از ثبت پرداخت بوده، کاربر پیام موفق ببیند
+            $params = ['status' => $transaction?->paid_at ? 'success' : 'failed'];
+
+            if ($transaction?->paid_at && $transaction->payable instanceof Order) {
+                $params['order_id'] = $transaction->payable->id;
+            }
+
             return redirect(
-                config('payment.front_url')
-                    . '/payment/result?status=failed'
+                config('payment.front_url') . '/payment/result?' . http_build_query($params)
             );
         }
     }

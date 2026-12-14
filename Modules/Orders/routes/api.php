@@ -14,7 +14,6 @@ Route::middleware(['auth:sanctum'])->prefix('v1/admin')->group(function () {
     Route::get('orders-problematic', [OrdersController::class, 'problematicOrders']);
     Route::post('/orders-bulk-complete', [OrdersController::class, 'bulkComplete'])
         ->name('orders.bulk-complete');
-    Route::put('/orders/{order}/update', [OrdersController::class, 'updateOrder']);
 
     Route::post('/orders/{order}/calculate-shipping', [OrdersController::class, 'calculateShippingForEdit']);
     // 
